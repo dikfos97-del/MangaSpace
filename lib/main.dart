@@ -22,13 +22,29 @@ class Manga {
     required this.cover,
     required this.genres,
     required this.chapters,
+    this.id,
   });
 
+  final String? id;
   final String title;
   final String description;
   final String cover;
   final List<String> genres;
   final int chapters;
+
+  factory Manga.fromMap(Map<String, dynamic> row) {
+    final rawGenres = row['genres'];
+    return Manga(
+      id: row['id']?.toString(),
+      title: (row['title'] ?? '').toString(),
+      description: (row['description'] ?? '').toString(),
+      cover: (row['cover_url'] ?? '').toString(),
+      genres: rawGenres is List
+          ? rawGenres.map((value) => value.toString()).toList()
+          : <String>[],
+      chapters: (row['chapter_count'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 const demoManga = [
@@ -109,11 +125,46 @@ class _LibraryScreenState extends State<LibraryScreen> {
   int tab = 0;
   String query = '';
   final Set<String> favorites = {};
+  List<Manga> catalog = demoManga;
+  bool loadingCatalog = false;
+  String? catalogError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCatalog();
+  }
+
+  Future<void> _loadCatalog() async {
+    if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) return;
+    setState(() {
+      loadingCatalog = true;
+      catalogError = null;
+    });
+    try {
+      final rows = await Supabase.instance.client
+          .from('manga')
+          .select('id,title,description,cover_url,genres,chapter_count')
+          .eq('is_published', true)
+          .order('created_at', ascending: false);
+      if (!mounted) return;
+      setState(() {
+        catalog = (rows as List)
+            .map((row) => Manga.fromMap(Map<String, dynamic>.from(row)))
+            .toList();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => catalogError = 'Не удалось загрузить каталог из облака.');
+    } finally {
+      if (mounted) setState(() => loadingCatalog = false);
+    }
+  }
 
   List<Manga> get visible {
     final source = tab == 1
-        ? demoManga.where((m) => favorites.contains(m.title)).toList()
-        : demoManga;
+        ? catalog.where((m) => favorites.contains(m.title)).toList()
+        : catalog;
     return source
         .where((m) => m.title.toLowerCase().contains(query.toLowerCase()))
         .toList();
@@ -128,8 +179,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
         actions: [
           IconButton(
             tooltip: 'Панель администратора',
-            onPressed: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const AdminScreen())),
+            onPressed: () async {
+              await Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const AdminScreen()));
+              if (mounted) await _loadCatalog();
+            },
             icon: const Icon(Icons.admin_panel_settings_outlined),
           ),
           const SizedBox(width: 8),
@@ -166,10 +220,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
               child: Text('Твоя библиотека',
                   style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
             ),
+            if (catalogError != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Text(catalogError!, style: const TextStyle(color: Colors.orangeAccent)),
+              ),
             Expanded(
-              child: visible.isEmpty
-                  ? const Center(child: Text('Здесь пока ничего нет'))
-                  : GridView.builder(
+              child: loadingCatalog
+                  ? const Center(child: CircularProgressIndicator())
+                  : visible.isEmpty
+                      ? const Center(child: Text('Здесь пока ничего нет'))
+                      : GridView.builder(
                       padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                         maxCrossAxisExtent: 210,
@@ -424,6 +485,15 @@ class _AdminLoginFormState extends State<AdminLoginForm> {
         email: adminEmail,
         password: passwordController.text,
       );
+      final isAdmin = await Supabase.instance.client
+          .rpc('is_mangaspace_admin');
+      if (isAdmin != true) {
+        await Supabase.instance.client.auth.signOut();
+        if (mounted) {
+          setState(() => error = 'У этой учётной записи нет прав администратора.');
+        }
+        return;
+      }
       if (!mounted) return;
       Navigator.pushReplacement(context,
         MaterialPageRoute(builder: (_) => const AdminDashboard()));
@@ -534,8 +604,10 @@ class AdminDashboard extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(color: Colors.white60, height: 1.5)),
         const SizedBox(height: 24),
-        const _AdminAction(icon: Icons.add_box_outlined, title: 'Добавить мангу',
-          subtitle: 'Название, описание, жанры и обложка'),
+        _AdminAction(icon: Icons.add_box_outlined, title: 'Добавить мангу',
+          subtitle: 'Название, описание, жанры и ссылка на обложку',
+          onTap: () => Navigator.push(context,
+            MaterialPageRoute(builder: (_) => const AddMangaScreen()))),
         const _AdminAction(icon: Icons.library_add_outlined, title: 'Добавить главу',
           subtitle: 'Создать главу и загрузить страницы'),
         const _AdminAction(icon: Icons.edit_outlined, title: 'Управление публикациями',
@@ -546,10 +618,12 @@ class AdminDashboard extends StatelessWidget {
 }
 
 class _AdminAction extends StatelessWidget {
-  const _AdminAction({required this.icon, required this.title, required this.subtitle});
+  const _AdminAction({required this.icon, required this.title, required this.subtitle,
+    this.onTap});
   final IconData icon;
   final String title;
   final String subtitle;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -559,6 +633,184 @@ class _AdminAction extends StatelessWidget {
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
       subtitle: Text(subtitle, style: const TextStyle(color: Colors.white54)),
       trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+      onTap: onTap,
+    ),
+  );
+}
+
+
+class AddMangaScreen extends StatefulWidget {
+  const AddMangaScreen({super.key});
+
+  @override
+  State<AddMangaScreen> createState() => _AddMangaScreenState();
+}
+
+class _AddMangaScreenState extends State<AddMangaScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _title = TextEditingController();
+  final _description = TextEditingController();
+  final _genres = TextEditingController();
+  final _coverUrl = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _description.dispose();
+    _genres.dispose();
+    _coverUrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) {
+      setState(() => _error = 'Supabase не настроен в этой сборке приложения.');
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+
+    try {
+      final genres = _genres.text
+          .split(',')
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty)
+          .toList();
+
+      await Supabase.instance.client.from('manga').insert({
+        'title': _title.text.trim(),
+        'description': _description.text.trim(),
+        'cover_url': _coverUrl.text.trim(),
+        'genres': genres,
+        'is_published': true,
+        'chapter_count': 0,
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Манга успешно добавлена в каталог.')),
+      );
+      Navigator.pop(context, true);
+    } on PostgrestException catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Ошибка базы данных: ${e.message}');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Не удалось добавить мангу. Проверь подключение и права администратора.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  String? _required(String? value) =>
+      value == null || value.trim().isEmpty ? 'Заполни это поле.' : null;
+
+  String? _validateUrl(String? value) {
+    final requiredError = _required(value);
+    if (requiredError != null) return requiredError;
+    final uri = Uri.tryParse(value!.trim());
+    if (uri == null || !uri.hasScheme ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty) {
+      return 'Укажи корректную ссылку, начинающуюся с https://';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Добавить мангу')),
+    body: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const Text(
+                'Новая публикация',
+                style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Заполни информацию. После сохранения опубликованная манга появится в общем каталоге.',
+                style: TextStyle(color: Colors.white60, height: 1.45),
+              ),
+              const SizedBox(height: 22),
+              TextFormField(
+                controller: _title,
+                validator: _required,
+                decoration: const InputDecoration(
+                  labelText: 'Название манги',
+                  prefixIcon: Icon(Icons.menu_book_outlined),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _description,
+                validator: _required,
+                minLines: 3,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'Описание',
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _genres,
+                validator: _required,
+                decoration: const InputDecoration(
+                  labelText: 'Жанры',
+                  hintText: 'Экшен, Фэнтези, Драма',
+                  helperText: 'Разделяй жанры запятыми',
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _coverUrl,
+                validator: _validateUrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'Ссылка на обложку',
+                  hintText: 'https://example.com/cover.jpg',
+                  prefixIcon: Icon(Icons.image_outlined),
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 14),
+                Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+              ],
+              const SizedBox(height: 22),
+              FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save_outlined),
+                label: Text(_saving ? 'Сохраняю...' : 'Сохранить мангу'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     ),
   );
 }
