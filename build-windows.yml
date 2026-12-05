@@ -1,0 +1,46 @@
+
+name: Build MangaSpace for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Download source
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Create Windows project
+        run: flutter create --platforms=windows .
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build Windows app
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+        run: |
+          flutter build windows --release `
+            "--dart-define=SUPABASE_URL=$env:SUPABASE_URL" `
+            "--dart-define=SUPABASE_ANON_KEY=$env:SUPABASE_ANON_KEY" `
+            "--dart-define=ADMIN_EMAIL=$env:ADMIN_EMAIL"
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangaSpace-Windows
+          path: build/windows/x64/runner/Release/

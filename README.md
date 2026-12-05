@@ -37,3 +37,20 @@ On a Windows computer with Flutter SDK and Visual Studio 2022
 The release output is normally in:
 `build/windows/x64/runner/Release/`.
 Copy the entire `Release` folder when distributing the app, not just the EXE.
+
+
+## First manga upload (current implementation)
+
+1. Run `supabase/migrations/001_manga_admin.sql` in Supabase SQL Editor.
+2. Create the administrator account in Supabase Authentication -> Users.
+3. Copy that user's UUID and run the INSERT statement at the bottom of the SQL file,
+   replacing `YOUR_AUTH_USER_UUID`.
+4. Configure GitHub Actions secrets: `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
+   and `ADMIN_EMAIL`, then build the Windows app.
+5. In MangaSpace, sign in with username `pampam192` and the password for the
+   Supabase Auth account. The app checks administrator membership on the server.
+6. Use Admin -> Добавить мангу. For now, the cover is entered as an HTTPS image URL.
+   Image-file upload, chapters, and editing/deleting are the next implementation steps.
+
+The SQL migration creates the `manga` table and Row Level Security policies.
+Never add a service-role key to the app or GitHub build arguments.
